@@ -11,13 +11,13 @@
 
 #if SOURCEMOD_V_MINOR > 10
 	#define PL_NAME	"[CSS] Gun Menu"
-	#define PL_VER	"1.1.3 07.10.2021"
+	#define PL_VER	"1.2.0 11.12.2026"
 #endif
 
 static const char
 #if SOURCEMOD_V_MINOR < 11
 	PL_NAME[]	= "[CSS] Gun Menu",
-	PL_VER[]	= "1.1.3 07.10.2021",
+	PL_VER[]	= "1.2.0 11.12.2026",
 #endif
 
 	WEAPON[][][][] =
@@ -61,13 +61,20 @@ static const char
 		{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},{"",""},
 		{"",""}
 	}
-};
+},
+	NADES_CHOICE[][] =
+{
+	"- not selected -", "HE", "Stun", "HE + Stun", "Smoke", "HE + Smoke", "Stun + Smoke", "HE + Stun + Smoke"
+},
+	OPEN_CHOICE[][] = {"Open manually only", "spawn", "death", "spawn + death"};
 
 enum
 {
 	W_Prim,
 	W_Sec,
 	W_Nade,
+
+	W_Types,
 
 	W_Total
 };
@@ -87,12 +94,13 @@ Handle
 	hDropped[2048];
 bool
 	bLate,
-	bGive[W_Total][MAXPLAYERS+1] = {{true, ...}, {true, ...}, {true, ...}};
+	bGive[W_Types][MAXPLAYERS+1] = {{true, ...}, {true, ...}, {true, ...}};
 int
-	iAllowed[W_Total],
+	iAllowed[W_Types],
 	iArmor,
 	iNadesMax[3],
-	iWpnChoice[W_Total][MAXPLAYERS+1],
+	iWpnChoice[W_Types][MAXPLAYERS+1],
+	iMenuShow[MAXPLAYERS+1],
 	iMenuSize[] = {18, 6, 3};
 float
 	fClear;
@@ -161,17 +169,26 @@ public void OnPluginStart()
 	AutoExecConfig(true, "css_gun_menu");
 
 	int i;
-	hMenu[W_Prim] = new Menu(Handler_PrimaryMenu, MenuAction_Select|MenuAction_DrawItem);
-	hMenu[W_Prim].SetTitle("Primary weapon (%i):", iMenuSize[W_Prim]);
+	hMenu[W_Prim] = new Menu(Handler_PrimaryMenu, MenuAction_Select|MenuAction_DrawItem|MenuAction_Display);
+	hMenu[W_Prim].SetTitle("Primary weapon (%i):\n    - not selected -", iMenuSize[W_Prim]);
+	hMenu[W_Prim].AddItem(NULL_STRING, "Don't change\n ", ITEMDRAW_DISABLED);
 	for(; i <= iMenuSize[W_Prim]; i++) hMenu[W_Prim].AddItem(NULL_STRING, WEAPON[W_Prim][i][1]);
 
-	hMenu[W_Sec] = new Menu(Handler_SecondaryMenu, MenuAction_Select|MenuAction_DrawItem);
-	hMenu[W_Sec].SetTitle("Secondary weapon (%i):", iMenuSize[W_Sec]);
+	hMenu[W_Sec] = new Menu(Handler_SecondaryMenu, MenuAction_Select|MenuAction_DrawItem|MenuAction_Display);
+	hMenu[W_Sec].SetTitle("Secondary weapon (%i):\n    - not selected -", iMenuSize[W_Sec]);
+	hMenu[W_Sec].AddItem(NULL_STRING, "Don't change\n ", ITEMDRAW_DISABLED);
 	for(i = 0; i <= iMenuSize[W_Sec]; i++) hMenu[W_Sec].AddItem(NULL_STRING, WEAPON[W_Sec][i][1]);
 
-	hMenu[W_Nade] = new Menu(Handler_GrenadesMenu, MenuAction_Select|MenuAction_DrawItem);
-	hMenu[W_Nade].SetTitle("Grenades (%i):", iMenuSize[W_Nade]);
+	hMenu[W_Nade] = new Menu(Handler_GrenadesMenu, MenuAction_Select|MenuAction_DrawItem|MenuAction_Display);
+	hMenu[W_Nade].SetTitle("Grenades (%i):\n    - not selected -", iMenuSize[W_Nade]);
+	hMenu[W_Nade].AddItem(NULL_STRING, "Save my choice\n ");
 	for(i = 0; i <= iMenuSize[W_Nade]; i++) hMenu[W_Nade].AddItem(NULL_STRING, WEAPON[W_Nade][i][1]);
+
+	hMenu[W_Types] = new Menu(Handler_OpenMenu, MenuAction_Select|MenuAction_Display);
+	hMenu[W_Types].SetTitle("Autoopen this menu every:\n    - not selected -\n ");
+	hMenu[W_Types].AddItem(NULL_STRING, "Save my choice\n ");
+	hMenu[W_Types].AddItem(NULL_STRING, "Spawn");
+	hMenu[W_Types].AddItem(NULL_STRING, "Death");
 
 	HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
 	HookEvent("player_spawn",Event_Spawn);
@@ -267,59 +284,147 @@ public Action Menu_PrimaryWeapon(int client, int args)
 
 public int Handler_PrimaryMenu(Menu menu, MenuAction action, int client, int param)
 {
-	if(action == MenuAction_Select)
+	switch(action)
 	{
-		iWpnChoice[W_Prim][client] = param ? param : -1;
-		SaveChoiceToCookies(client);
-		if(bGive[W_Prim][client]) GivePlayerWeapon(client, W_Prim);
-		hMenu[W_Sec].Display(client, MENU_TIME_FOREVER);
-	}
-	else if(action == MenuAction_DrawItem)
-	{
-		if(!param) return ITEMDRAW_DEFAULT;
+		case MenuAction_Display:
+		{
+			static char wpn[24];	// Arctic Warfare Magnum
+			wpn[0] = 0;
 
-		static int i;
-		i = 1 << (param - 1);
-		return iAllowed[W_Prim] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+			int choice = iWpnChoice[W_Prim][client];
+			if(choice)
+			{
+				strcopy(wpn, sizeof(wpn), choice > 0 ? WEAPON[W_Prim][choice][1] : "random");
+
+				int len = strlen(wpn);
+				if(wpn[len-1] == ':')	// проверяем только строки заканчивающиеся двоеточием
+				{
+					for(int i = 4; ++i < len;) if(wpn[i] == '\n')
+					{
+						wpn[i] = 0;	// убираем перевод строки и последующие символы
+						break;
+					}
+				}
+			}
+
+			menu.SetTitle("Primary weapon (%i):\n    %s", iMenuSize[W_Prim], !wpn[0] ? "- not selected -" : wpn);
+		}
+		case MenuAction_DrawItem:
+		{
+			if(!param) return iWpnChoice[W_Prim][client] != -1 ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+
+			if(param == 1) return ITEMDRAW_DEFAULT;
+	
+			static int i;
+			i = 1 << (param - 2);
+			return iAllowed[W_Prim] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+		}
+		case MenuAction_Select:
+		{
+			if(param)
+			{
+				iWpnChoice[W_Prim][client] = param > 1 ? param-1 : -1;
+				SaveChoiceToCookies(client);
+			}
+			if(bGive[W_Prim][client]) GivePlayerWeapon(client, W_Prim);
+			hMenu[W_Sec].Display(client, MENU_TIME_FOREVER);
+		}
 	}
 	return 0;
 }
 
 public int Handler_SecondaryMenu(Menu menu, MenuAction action, int client, int param)
 {
-	if(action == MenuAction_Select)
+	switch(action)
 	{
-		iWpnChoice[W_Sec][client] = param ? param : -1;
-		SaveChoiceToCookies(client);
-		if(bGive[W_Sec][client]) GivePlayerWeapon(client, W_Sec);
-		if(iAllowed[W_Nade]) hMenu[W_Nade].Display(client, MENU_TIME_FOREVER);
-	}
-	else if(action == MenuAction_DrawItem)
-	{
-		if(!param) return ITEMDRAW_DEFAULT;
+		case MenuAction_Display:
+		{
+			static char wpn[20];	// FN Five-SeveN USG
+			wpn[0] = 0;
 
-		static int i;
-		i = 1 << (param - 1);
-		return iAllowed[W_Sec] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+			int choice = iWpnChoice[W_Sec][client];
+			if(choice) strcopy(wpn, sizeof(wpn), choice > 0 ? WEAPON[W_Sec][choice][1] : "random");
+
+			menu.SetTitle("Secondary weapon (%i):\n    %s", iMenuSize[W_Sec], !wpn[0] ? "- not selected -" : wpn);
+		}
+		case MenuAction_DrawItem:
+		{
+			if(!param) return iWpnChoice[W_Sec][client] ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+
+			if(param == 1) return ITEMDRAW_DEFAULT;
+
+			static int i;
+			i = 1 << (param - 2);
+			return iAllowed[W_Sec] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+		}
+		case MenuAction_Select:
+		{
+			if(param)
+			{
+				iWpnChoice[W_Sec][client] = param > 1 ? param-1 : -1;
+				SaveChoiceToCookies(client);
+			}
+			if(bGive[W_Sec][client]) GivePlayerWeapon(client, W_Sec);
+			if(iAllowed[W_Nade]) hMenu[W_Nade].Display(client, MENU_TIME_FOREVER);
+			else hMenu[W_Nade].Display(client, MENU_TIME_FOREVER);
+		}
 	}
 	return 0;
 }
 
 public int Handler_GrenadesMenu(Menu menu, MenuAction action, int client, int param)
 {
-	if(action == MenuAction_Select)
+	switch(action)
 	{
-		iWpnChoice[W_Nade][client] = param ? param : -1;
-		SaveChoiceToCookies(client);
-		if(bGive[W_Nade][client]) GivePlayerWeapon(client, W_Nade);
-	}
-	else if(action == MenuAction_DrawItem)
-	{
-		if(!param) return ITEMDRAW_DEFAULT;
+		case MenuAction_Display:
+		{
+			menu.SetTitle("Grenades (%i):\n    %s\n ", iMenuSize[W_Sec], iWpnChoice[W_Nade][client] < 0 ? "random" : NADES_CHOICE[iWpnChoice[W_Nade][client]]);
+		}
+		case MenuAction_DrawItem:
+		{
+			if(param < 2) return ITEMDRAW_DEFAULT;
 
-		static int i;
-		i = 1 << (param - 1);
-		return iAllowed[W_Nade] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+			int i = 1 << (param - 2);
+			return iAllowed[W_Nade] & i ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED;
+		}
+		case MenuAction_Select:
+		{
+			if(!param)
+			{
+				SaveChoiceToCookies(client);
+
+				if(bGive[W_Nade][client]) GivePlayerWeapon(client, W_Nade);
+				hMenu[W_Types].Display(client, MENU_TIME_FOREVER);
+				return 0;
+			}
+			else
+			{
+				if(param == 1) iWpnChoice[W_Nade][client] = -1;
+				else iWpnChoice[W_Nade][client] ^= 1 << (param - 2);
+				hMenu[W_Nade].Display(client, MENU_TIME_FOREVER);
+			}
+		}
+	}
+	return 0;
+}
+
+public int Handler_OpenMenu(Menu menu, MenuAction action, int client, int param)
+{
+	switch(action)
+	{
+		case MenuAction_Display:
+		{
+			menu.SetTitle("Autoopen this menu every:\n    %s\n ", OPEN_CHOICE[iMenuShow[client]]);
+		}
+		case MenuAction_Select:
+		{
+			if(param)
+			{
+				iMenuShow[client] ^= 1 << (param - 1);
+				hMenu[W_Types].Display(client, MENU_TIME_FOREVER);
+			}
+			else SaveChoiceToCookies(client);
+		}
 	}
 	return 0;
 }
@@ -327,10 +432,14 @@ public int Handler_GrenadesMenu(Menu menu, MenuAction action, int client, int pa
 stock void SaveChoiceToCookies(int client)
 {
 	int value;
+	value |= iMenuShow[client] << 28;
+
 	if(iWpnChoice[W_Prim][client] != -1) value  = iWpnChoice[W_Prim][client] << 16;
 	else value  = 1 << 24;
-	if(iWpnChoice[W_Sec][client] != -1) value |= iWpnChoice[W_Sec][client] << 8;
+
+	if(iWpnChoice[W_Sec][client] != -1)  value |= iWpnChoice[W_Sec][client] << 8;
 	else value |= 2 << 24;
+
 	if(iWpnChoice[W_Nade][client] != -1) value |= iWpnChoice[W_Nade][client];
 	else value |= 4 << 24;
 
@@ -379,7 +488,7 @@ public Action Timer_CheckDropped(Handle timer, any wpn)
 		if((zone = CreateEntityByName("env_entity_dissolver")) == -1)
 		{
 			AcceptEntityInput(wpn, "Kill");
-			return;
+			return Plugin_Stop;
 		}
 
 		static char buffer[16];
@@ -394,6 +503,8 @@ public Action Timer_CheckDropped(Handle timer, any wpn)
 		AcceptEntityInput(zone, "SetParent", wpn, zone, 0);
 		AcceptEntityInput(zone, "Dissolve");
 	}
+
+	return Plugin_Stop;
 }
 
 public void OnMapEnd()
@@ -410,10 +521,11 @@ public void OnClientCookiesCached(int client)
 //	PrintToServer("\n%N's settings: %s\n", client, buffer);
 	if(buffer[0] != '0' || buffer[1] != 'x' || strlen(buffer) < 3 || strlen(buffer) > 10) return;
 
-	int value = StringToInt(buffer, 0x10), rnd = (value & 0xFF000000) >>> 24;
-	iWpnChoice[W_Prim][client] = rnd & 1 ? -1 : (value & 0xFF0000) >> 16;
-	iWpnChoice[W_Sec][client] = rnd & 2 ? -1 : (value & 0xFF00) >> 8;
-	iWpnChoice[W_Nade][client] = rnd & 4 ? -1 :  value & 0xFF;
+	int value = StringToInt(buffer, 0x10), rnd = (value & 0x0F000000) >>> 24;
+	iMenuShow[client]		   =				 (value & 0xF0000000) >> 28;
+	iWpnChoice[W_Prim][client] = rnd & 1 ? -1 :  (value & 0xFF0000) >> 16;
+	iWpnChoice[W_Sec][client]  = rnd & 2 ? -1 :  (value & 0xFF00) >> 8;
+	iWpnChoice[W_Nade][client] = rnd & 4 ? -1 :   value & 0x0F;
 }
 
 public void OnClientDisconnect(int client)
@@ -432,7 +544,7 @@ public void Event_Spawn(Event event, const char[] name, bool dontBroadcast)
 	static int client;
 	if(!(client = GetClientOfUserId(event.GetInt("userid"))) || GetClientTeam(client) < 2) return;
 
-	if(!iWpnChoice[W_Prim][client])
+	if(iMenuShow[client] & 1 || !iWpnChoice[W_Prim][client])
 		hMenu[W_Prim].Display(client, MENU_TIME_FOREVER);
 	else if(!iWpnChoice[W_Sec][client])
 		hMenu[W_Sec].Display(client, MENU_TIME_FOREVER);
@@ -464,8 +576,15 @@ public void RequestFrame_Callback(int client)
 
 public void Event_Death(Event event, const char[] name, bool dontBroadcast)
 {
-	int entity = -1;
-	while((entity = FindEntityByClassname(entity, "item_defuser")) != -1) AcceptEntityInput(entity, "Kill");
+	int client = GetClientOfUserId(event.GetInt("userid")), buffer;
+	if(!client || (buffer = GetClientTeam(client)) < 2) return;
+
+	if(iMenuShow[client] & 2) hMenu[W_Prim].Display(client, MENU_TIME_FOREVER);
+
+	if(buffer != 3) return;
+
+	buffer = -1;
+	while((buffer = FindEntityByClassname(buffer, "item_defuser")) != -1) AcceptEntityInput(buffer, "Kill");
 }
 
 stock bool GivePlayerWeapon(int client, int type)
@@ -474,8 +593,12 @@ stock bool GivePlayerWeapon(int client, int type)
 	wpn = iWpnChoice[type][client];
 	if(wpn == -1)
 	{
-		for(i = 1, num = -1; i <= iMenuSize[type]; i++) if(iAllowed[type] & (1 << i)) weapons[++num] = i;
-		wpn = num ? weapons[GetRandomInt(0, num)] : weapons[num++];
+		if(type != W_Nade)
+		{
+			for(i = 1, num = -1; i <= iMenuSize[type]; i++) if(iAllowed[type] & (1 << i)) weapons[++num] = i;
+			wpn = num ? weapons[GetRandomInt(0, num)] : weapons[num++];
+		}
+		else while(!((wpn = GetRandomInt(1, 7)) & iAllowed[W_Nade])) {}
 	}
 	else if(!wpn || !(iAllowed[type] & (1 << (wpn - 1))))
 	{
@@ -492,10 +615,13 @@ stock bool GivePlayerWeapon(int client, int type)
 	{
 		static int ammo;
 		if(ammo < 1) ammo = FindSendPropInfo("CCSPlayer", "m_iAmmo");
-		num = ammo + (wpn+10) * 4;
-		if(GetEntData(client, num) < 1)
-			GivePlayerItem(client, WEAPON[type][wpn][0]);
-		SetEntData(client, num, iNadesMax[wpn-1], 4, true);
+		for(i = 0; i < 3; i++) if(wpn & (1 << i))
+		{
+			num = ammo + (i+10) * 4;
+			if(GetEntData(client, num) < 1)
+				GivePlayerItem(client, WEAPON[type][i][0]);
+			SetEntData(client, num, iNadesMax[i-1], 4, true);
+		}
 	}
 
 	bGive[type][client] = false;
